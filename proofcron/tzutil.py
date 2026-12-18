@@ -242,6 +242,16 @@ def parse_limit_duration(s: str) -> timedelta:
     )
 
 
+def format_utc_offset(offset: timedelta | None) -> str:
+    """Format a UTC offset as +HH:MM / -HH:MM (never timedelta's '-1 day, ...')."""
+    if offset is None:
+        return "+00:00"
+    total_minutes = int(offset.total_seconds() // 60)
+    sign = "+" if total_minutes >= 0 else "-"
+    total_minutes = abs(total_minutes)
+    return f"{sign}{total_minutes // 60:02d}:{total_minutes % 60:02d}"
+
+
 def dst_info_for_instant(instant: datetime, tz: ZoneInfo) -> dict:
     wall = instant.astimezone(tz)
     fold = wall.fold
@@ -252,5 +262,5 @@ def dst_info_for_instant(instant: datetime, tz: ZoneInfo) -> dict:
         "kind": kind,
         "ambiguous": False,
         "fold": fold,
-        "offset": str(offset),
+        "offset": format_utc_offset(offset),
     }

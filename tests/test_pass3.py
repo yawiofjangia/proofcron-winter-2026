@@ -253,5 +253,27 @@ class TestNoTracebackFuzzPass3(unittest.TestCase):
             self.assertNotIn("E_INTERNAL", err)
 
 
+class TestProofOffsetFormat(unittest.TestCase):
+    def test_negative_offset_formatted_as_hh_mm(self):
+        code, out, _ = run_main(
+            [
+                "next", "0 9 * * *", "--from", "2026-01-01T00:00:00Z",
+                "--tz", "America/New_York", "--format", "json", "--proof",
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["proof"]["dst"]["offset"], "-05:00")
+
+    def test_fractional_hour_offset_formatted_as_hh_mm(self):
+        code, out, _ = run_main(
+            [
+                "next", "0 0 * * *", "--from", "2026-01-01T00:00:00Z",
+                "--tz", "Asia/Kathmandu", "--format", "json", "--proof",
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["proof"]["dst"]["offset"], "+05:45")
+
+
 if __name__ == "__main__":
     unittest.main()

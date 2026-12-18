@@ -182,9 +182,11 @@ Full pre-window design: [`DESIGN.md`](DESIGN.md).
 
 ## Demo video
 
-<!-- TODO: paste screencast URL before submission (clone → unittest → explain/proof/DST CLI) -->
-
-**Placeholder:** _video link goes here_
+[`docs/demo.mp4`](docs/demo.mp4) — 34-second terminal demo (real command
+output): full test suite → DST gap skip → proof-carrying JSON →
+`verify-proof` pipe → `explain` on a nonexistent wall time → hostile input
+failing loudly. Direct link:
+https://github.com/yawiofjangia/proofcron-winter-2026/blob/main/docs/demo.mp4
 
 ## Team / registration
 
@@ -199,6 +201,7 @@ proofcron/          # library + CLI package
 tests/              # unittest suite (hostile inputs, DST, oracle, CLI)
 tests/oracle/       # brute-force reference scanner
 examples/demo.sh    # optional judge demo script
+docs/demo.mp4       # 34s terminal demo video
 DESIGN.md           # frozen design spec
 README.md           # this file
 ```
