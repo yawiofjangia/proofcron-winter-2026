@@ -35,7 +35,8 @@ class TestExplainProof(unittest.TestCase):
         cron = parse_expression("30 1 1 11 *")
         loc_inst = datetime(2020, 11, 1, 5, 30, 0, tzinfo=timezone.utc)
         proof = build_proof(cron, loc_inst, tz, loc_inst)
-        self.assertIn("dst", proof)
+        self.assertEqual(proof["dst"]["kind"], "ambiguous_local_time")
+        self.assertTrue(proof["dst"]["ambiguous"])
 
     def test_why_not_earlier(self):
         tz = ZoneInfo("UTC")

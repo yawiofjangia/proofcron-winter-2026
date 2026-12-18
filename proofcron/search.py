@@ -92,8 +92,8 @@ def next_fire(
 
         loc = wall_to_instant(y, mo, d, h, mi, s, tz, ambiguous=ambiguous)
         if loc.instant is None:
-            # Gap — skip to next hour boundary after gap (simplified: +1 minute)
-            y, mo, d, h, mi, s = _bump_resolution(cron, y, mo, d, h, mi, s)
+            # DST gap: skip until UTC round-trip localizes (whole hour jump).
+            y, mo, d, h, mi, s = _skip_gap_hour(y, mo, d, h, mi, s, cron)
             continue
 
         if loc.instant <= anchor:
@@ -104,7 +104,9 @@ def next_fire(
             break
 
         wall = datetime(y, mo, d, h, mi, s)
-        if _match_wall(cron, wall):
+        # Fire only if localized wall equals candidate (no PEP495 shift).
+        wall_back = loc.instant.astimezone(tz).replace(tzinfo=None)
+        if wall_back == wall and _match_wall(cron, wall):
             found += 1
             if found >= nth:
                 return loc.instant
@@ -220,6 +222,25 @@ def _next_day(y: int, mo: int, d: int, h: int, mi: int, s: int):
             mo = 1
             y += 1
     return y, mo, d, h, mi, s
+
+
+def _skip_gap_hour(
+    y: int,
+    mo: int,
+    d: int,
+    h: int,
+    mi: int,
+    s: int,
+    cron: ParsedCron,
+) -> tuple[int, int, int, int, int, int]:
+    """Advance past a nonexistent local hour during DST spring gap."""
+    h += 1
+    if h < 24:
+        mi = min(cron.minute)
+        s = min(cron.second)
+        return y, mo, d, h, mi, s
+    h = 0
+    return _next_day(y, mo, d, h, mi, s)
 
 
 def _bump_resolution(

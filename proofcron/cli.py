@@ -25,7 +25,14 @@ from proofcron.parse import fields_summary_json, parse_expression
 from proofcron.proof import build_proof
 from proofcron.schedule import match_instant
 from proofcron.search import next_fire
-from proofcron.tzutil import instant_to_wall, load_timezone, parse_limit_duration
+from proofcron.tzutil import (
+    instant_to_wall,
+    load_timezone,
+    localize_naive_wall,
+    parse_limit_duration,
+)
+
+MAX_NTH = 10_000
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -44,12 +51,20 @@ def _main_inner(argv: list[str] | None = None) -> None:
         raise SystemExit(EXIT_USAGE)
 
     fmt_json = getattr(args, "format", "text") == "json"
+    quiet = getattr(args, "quiet", False)
     tz_name = getattr(args, "tz", None) or os.environ.get("PROOFCRON_TZ", "UTC")
     tz = load_timezone(tz_name)
-    amb = (
-        getattr(args, "dst_ambiguous", None)
-        or os.environ.get("PROOFCRON_DST_AMBIGUOUS", "earlier")
+    amb = getattr(args, "dst_ambiguous", None) or os.environ.get(
+        "PROOFCRON_DST_AMBIGUOUS", "earlier"
     )
+    if amb not in ("earlier", "later", "both"):
+        raise ProofCronError(
+            code="E_CONFLICT",
+            kind="conflict",
+            message=f"invalid PROOFCRON_DST_AMBIGUOUS / --dst-ambiguous: {amb!r}",
+            expected="earlier, later, or both",
+            exit_code=EXIT_DATAERR,
+        )
 
     if args.command == "validate":
         _cmd_validate(args.expr, fmt_json)
@@ -61,7 +76,7 @@ def _main_inner(argv: list[str] | None = None) -> None:
                 message="--dst-ambiguous both is not allowed for next",
                 exit_code=EXIT_CONFLICT,
             )
-        _cmd_next(args, tz, tz_name, amb, fmt_json)
+        _cmd_next(args, tz, tz_name, amb, fmt_json, quiet)
     elif args.command == "explain":
         _cmd_explain(args, tz, tz_name, amb, fmt_json)
     elif args.command == "match":
@@ -128,10 +143,16 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _parse_anchor(from_iso: str | None, tz) -> datetime:
+def _parse_anchor(from_iso: str | None, tz, amb: str) -> datetime:
     if from_iso is None:
         return datetime.now(timezone.utc)
     parsed = parse_iso(from_iso, default_tz=tz)
+    if parsed.is_naive_wall:
+        loc = localize_naive_wall(
+            parsed.naive_wall, tz, amb, reject_gap=True
+        )
+        assert loc.instant is not None
+        return loc.instant
     return parsed.instant_utc
 
 
@@ -144,7 +165,7 @@ def _cmd_validate(expr: str, fmt_json: bool) -> None:
         sys.stdout.write("OK\n")
 
 
-def _cmd_next(args, tz, tz_name: str, amb: str, fmt_json: bool) -> None:
+def _cmd_next(args, tz, tz_name: str, amb: str, fmt_json: bool, quiet: bool) -> None:
     if args.nth < 1:
         raise ProofCronError(
             code="E_CONFLICT",
@@ -152,7 +173,15 @@ def _cmd_next(args, tz, tz_name: str, amb: str, fmt_json: bool) -> None:
             message=f"--nth must be >= 1, got {args.nth}",
             exit_code=EXIT_CONFLICT,
         )
-    anchor = _parse_anchor(args.from_iso, tz)
+    if args.nth > MAX_NTH:
+        raise ProofCronError(
+            code="E_CONFLICT",
+            kind="conflict",
+            message=f"--nth {args.nth} exceeds maximum {MAX_NTH}",
+            hint="use a smaller --nth or widen --limit only after reducing nth",
+            exit_code=EXIT_CONFLICT,
+        )
+    anchor = _parse_anchor(args.from_iso, tz, amb)
     limit = parse_limit_duration(args.limit)
     cron = parse_expression(args.expr)
     instant = next_fire(cron, anchor, tz, nth=args.nth, limit=limit, ambiguous=amb)
@@ -175,10 +204,10 @@ def _cmd_next(args, tz, tz_name: str, amb: str, fmt_json: bool) -> None:
             f"{wall.isoformat()} (Instant UTC: "
             f"{instant.astimezone(timezone.utc).isoformat()})"
         )
-        if args.proof:
+        if args.proof and not quiet:
             proof = build_proof(cron, instant, tz, anchor, ambiguous=amb)
             line += f" [proof: dom_dow_or={proof['match']['dom_dow_or']}]"
-        if len(line) > 8192:
+        if len(line) > 8192 and not quiet:
             sys.stderr.write(
                 "proofcron: WARNING: text output truncated; use --format json\n"
             )
@@ -204,10 +233,23 @@ def _cmd_explain(args, tz, tz_name: str, amb: str, fmt_json: bool) -> None:
         )
     cron = parse_expression(args.expr)
     parsed = parse_iso(args.at_iso, default_tz=tz)
-    at = parsed.instant_utc
-    data = explain_at(
-        cron, at, tz, ambiguous=amb, why_not_earlier_minutes=wne
-    )
+    if parsed.is_naive_wall:
+        data = explain_at(
+            cron,
+            None,
+            tz,
+            ambiguous=amb,
+            why_not_earlier_minutes=wne,
+            wall_naive=parsed.naive_wall,
+        )
+    else:
+        data = explain_at(
+            cron,
+            parsed.instant_utc,
+            tz,
+            ambiguous=amb,
+            why_not_earlier_minutes=wne,
+        )
     if fmt_json:
         sys.stdout.write(json.dumps(data, separators=(",", ":")) + "\n")
     else:
@@ -217,8 +259,14 @@ def _cmd_explain(args, tz, tz_name: str, amb: str, fmt_json: bool) -> None:
 def _cmd_match(args, tz, amb: str, fmt_json: bool) -> None:
     cron = parse_expression(args.expr)
     parsed = parse_iso(args.at_iso, default_tz=tz)
-    at = parsed.instant_utc
-    ok = match_instant(cron, at, tz, ambiguous=amb)
+    if parsed.is_naive_wall:
+        loc = localize_naive_wall(parsed.naive_wall, tz, amb, reject_gap=False)
+        if loc.instant is None:
+            ok = False
+        else:
+            ok = match_instant(cron, loc.instant, tz, ambiguous=amb)
+    else:
+        ok = match_instant(cron, parsed.instant_utc, tz, ambiguous=amb)
     if fmt_json:
         sys.stdout.write(
             json.dumps({"match": ok}, separators=(",", ":")) + "\n"

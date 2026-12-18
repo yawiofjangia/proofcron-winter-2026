@@ -5,9 +5,49 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from proofcron.fields import match_day, match_time_fields, weekday_cron
+from proofcron.fields import field_rule_map, match_day, match_time_fields, weekday_cron
 from proofcron.parse import ParsedCron
-from proofcron.tzutil import dst_info_for_instant, wall_to_instant
+from proofcron.tzutil import DstKind, dst_info_for_instant, wall_to_instant
+
+
+def build_match_witness(
+    cron: ParsedCron,
+    wall,
+    *,
+    ambiguous: str = "earlier",
+    tz: ZoneInfo | None = None,
+) -> dict:
+    """Shared per-field match map for proof JSON and explain."""
+    tm = match_time_fields(cron, wall)
+    day_detail = match_day(cron, wall)
+    rmap = field_rule_map(cron)
+    return {
+        "second": {
+            "value": wall.second,
+            "rule": rmap["second"],
+            "ok": tm["second"],
+        },
+        "minute": {
+            "value": wall.minute,
+            "rule": rmap["minute"],
+            "ok": tm["minute"],
+        },
+        "hour": {"value": wall.hour, "rule": rmap["hour"], "ok": tm["hour"]},
+        "dom": {"value": wall.day, "rule": rmap["dom"], "ok": day_detail.dom_ok},
+        "month": {
+            "value": wall.month,
+            "rule": rmap["month"],
+            "ok": tm["month"],
+        },
+        "dow": {
+            "value": weekday_cron(wall),
+            "rule": rmap["dow"],
+            "ok": day_detail.dow_ok,
+        },
+        "dom_dow_or": day_detail.dom_dow_or,
+        "dom_matched": day_detail.dom_matched,
+        "dow_matched": day_detail.dow_matched,
+    }
 
 
 def build_proof(
@@ -20,11 +60,6 @@ def build_proof(
     if instant.tzinfo is None:
         instant = instant.replace(tzinfo=timezone.utc)
     wall = instant.astimezone(tz).replace(tzinfo=None)
-    tm = match_time_fields(cron, wall)
-    day_detail = match_day(cron, wall)
-
-    rules = cron.field_rules
-    r_sec, r_min, r_hr, r_dom, r_mon, r_dow = rules
 
     loc = wall_to_instant(
         wall.year,
@@ -36,45 +71,30 @@ def build_proof(
         tz,
         ambiguous=ambiguous,
     )
-    dst = dst_info_for_instant(instant, tz)
-    if loc.ambiguous:
-        dst = {
-            "kind": "ambiguous_local_time",
-            "ambiguous": True,
-            "fold": loc.fold,
-        }
+    dst = _dst_payload(loc, instant, tz)
 
     return {
         "expr_normalized": cron.normalized,
         "tz": getattr(tz, "key", "UTC"),
         "anchor_utc": anchor_utc.astimezone(timezone.utc).isoformat(),
-        "match": {
-            "second": {
-                "value": wall.second,
-                "rule": r_sec,
-                "ok": tm["second"],
-            },
-            "minute": {
-                "value": wall.minute,
-                "rule": r_min,
-                "ok": tm["minute"],
-            },
-            "hour": {"value": wall.hour, "rule": r_hr, "ok": tm["hour"]},
-            "dom": {"value": wall.day, "rule": r_dom, "ok": day_detail.dom_ok},
-            "month": {
-                "value": wall.month,
-                "rule": r_mon,
-                "ok": tm["month"],
-            },
-            "dow": {
-                "value": weekday_cron(wall),
-                "rule": r_dow,
-                "ok": day_detail.dow_ok,
-            },
-            "dom_dow_or": day_detail.dom_dow_or,
-            "dom_matched": day_detail.dom_matched,
-            "dow_matched": day_detail.dow_matched,
-        },
+        "match": build_match_witness(cron, wall, ambiguous=ambiguous, tz=tz),
         "dst": dst,
         "instant_utc": instant.astimezone(timezone.utc).isoformat(),
     }
+
+
+def _dst_payload(loc, instant: datetime, tz: ZoneInfo) -> dict:
+    if loc.kind == DstKind.GAP:
+        return {
+            "kind": DstKind.GAP.value,
+            "ambiguous": False,
+            "fold": 0,
+        }
+    if loc.kind == DstKind.FOLD:
+        return {
+            "kind": DstKind.FOLD.value,
+            "ambiguous": True,
+            "fold": loc.fold,
+        }
+    base = dst_info_for_instant(instant, tz)
+    return base

@@ -86,10 +86,21 @@ proofcron: ERROR [E_PARSE] parse: ... (at field 0 'token')
 Example (New York gap):
 
 ```bash
-python3 -m proofcron match "30 2 8 3 *" \
+python3 -m proofcron match "30 2 * * *" \
   --tz America/New_York --at "2020-03-08T02:30:00"
-# false — nonexistent local time
+# false — nonexistent local time (wall preserved; explain labels DST gap)
+
+python3 -m proofcron next "30 2 * * *" \
+  --from 2020-03-07T12:00:00 --tz America/New_York
+# 2020-03-09T02:30:00-04:00 — skips the 2020-03-08 gap
+
+# Naive --from/--at in a gap is a loud E_DST error (64), not silent reinterpretation:
+python3 -m proofcron next "30 2 * * *" \
+  --from 2020-03-08T02:30:00 --tz America/New_York
+# exit 64, E_DST
 ```
+
+`-q` / `--quiet`: suppresses optional text extras (e.g. `[proof: …]` suffix and truncation warnings); primary stdout line or JSON is unchanged.
 
 ## Boundary cases
 

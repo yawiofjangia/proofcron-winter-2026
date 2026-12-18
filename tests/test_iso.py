@@ -1,10 +1,12 @@
 """ISO parsing tests."""
 
 import unittest
+from datetime import timezone
 from zoneinfo import ZoneInfo
 
 from proofcron.errors import ProofCronError
 from proofcron.iso import parse_iso
+from proofcron.tzutil import localize_naive_wall
 
 
 class TestISO(unittest.TestCase):
@@ -21,8 +23,11 @@ class TestISO(unittest.TestCase):
         self.assertEqual(p.instant_utc.microsecond, 500000)
 
     def test_naive_with_tz(self):
-        p = parse_iso("2026-06-01T09:00:00", default_tz=ZoneInfo("Asia/Tokyo"))
-        self.assertEqual(p.instant_utc.hour, 0)
+        tz = ZoneInfo("Asia/Tokyo")
+        p = parse_iso("2026-06-01T09:00:00", default_tz=tz)
+        self.assertTrue(p.is_naive_wall)
+        loc = localize_naive_wall(p.naive_wall, tz)
+        self.assertEqual(loc.instant.astimezone(timezone.utc).hour, 0)
 
     def test_B_ISO_INVALID(self):
         with self.assertRaises(ProofCronError) as ctx:

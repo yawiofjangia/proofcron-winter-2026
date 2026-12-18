@@ -66,10 +66,62 @@ class TestDiffOracle(unittest.TestCase):
     def test_oracle_six_field_14d(self):
         self._assert_agree("UTC", 14, six=True, n=25)
 
+    def test_oracle_ny_gap_expr_first_fire(self):
+        tz = ZoneInfo("America/New_York")
+        anchor = datetime(2020, 3, 7, 12, 0, 0, tzinfo=timezone.utc)
+        limit = timedelta(days=14)
+        expr = "30 2 * * *"
+        got = next_fire(expr, anchor, tz, limit=limit)
+        brute = brute_next(expr, anchor, tz, limit=limit)
+        self.assertEqual(got, brute)
+        self.assertIn("2020-03-09", got.astimezone(tz).isoformat())
+
+    def test_oracle_ny_fold_nth_sequence(self):
+        tz = ZoneInfo("America/New_York")
+        anchor = datetime(2020, 10, 31, 12, 0, 0, tzinfo=timezone.utc)
+        limit = timedelta(days=30)
+        expr = "30 1 * * *"
+        for amb in ("earlier", "later"):
+            for nth in (1, 2, 3):
+                got = next_fire(
+                    expr, anchor, tz, nth=nth, limit=limit, ambiguous=amb
+                )
+                brute = brute_next(
+                    expr, anchor, tz, nth=nth, limit=limit, ambiguous=amb
+                )
+                self.assertEqual(got, brute, f"nth={nth} amb={amb}")
+
+    def test_oracle_london_dst_window(self):
+        tz = ZoneInfo("Europe/London")
+        anchor = datetime(2020, 3, 28, 0, 0, 0, tzinfo=timezone.utc)
+        limit = timedelta(days=10)
+        for expr in ("30 1 * * *", "0 2 * * *", "15 1 * 3 *"):
+            got = next_fire(expr, anchor, tz, limit=limit)
+            brute = brute_next(expr, anchor, tz, limit=limit)
+            self.assertEqual(got, brute, expr)
+
+    def test_oracle_sydney_dst_window(self):
+        tz = ZoneInfo("Australia/Sydney")
+        anchor = datetime(2020, 4, 4, 0, 0, 0, tzinfo=timezone.utc)
+        limit = timedelta(days=10)
+        got = next_fire("30 2 * * *", anchor, tz, limit=limit)
+        brute = brute_next("30 2 * * *", anchor, tz, limit=limit)
+        self.assertEqual(got, brute)
+
+    def test_oracle_six_field_across_ny_fall(self):
+        tz = ZoneInfo("America/New_York")
+        anchor = datetime(2020, 11, 1, 4, 0, 0, tzinfo=timezone.utc)
+        limit = timedelta(days=3)
+        expr = "30 30 1 * 11 0"
+        got = next_fire(expr, anchor, tz, limit=limit, ambiguous="earlier")
+        brute = brute_next(expr, anchor, tz, limit=limit, ambiguous="earlier")
+        self.assertEqual(got, brute)
+
     def test_oracle_does_not_import_search(self):
         import ast
         import oracle.brute as brute_mod
-        src = ast.parse(open(brute_mod.__file__).read())
+        with open(brute_mod.__file__, encoding="utf-8") as fh:
+            src = ast.parse(fh.read())
         for node in ast.walk(src):
             if isinstance(node, ast.Import):
                 for alias in node.names:

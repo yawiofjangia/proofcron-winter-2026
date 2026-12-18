@@ -10,6 +10,22 @@ from typing import Optional
 from proofcron.parse import ParsedCron
 
 
+def field_rule_map(cron: ParsedCron) -> dict[str, str]:
+    """Map logical field names to original cron tokens (5- and 6-field)."""
+    rules = cron.field_rules
+    if cron.has_seconds:
+        names = ("second", "minute", "hour", "dom", "month", "dow")
+        return dict(zip(names, rules))
+    return {
+        "second": "0",
+        "minute": rules[1],
+        "hour": rules[2],
+        "dom": rules[3],
+        "month": rules[4],
+        "dow": rules[5],
+    }
+
+
 @dataclass
 class DayMatchDetail:
     dom_ok: bool

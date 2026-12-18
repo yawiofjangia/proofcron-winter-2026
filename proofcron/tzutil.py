@@ -63,6 +63,13 @@ def _looks_like_fixed_offset(name: str) -> bool:
     return False
 
 
+def _strict_wall_roundtrip(naive: datetime, aware: datetime) -> bool:
+    """True if UTC-normalized instant maps back to the same civil wall time."""
+    utc = aware.astimezone(timezone.utc)
+    back = utc.astimezone(aware.tzinfo).replace(tzinfo=None)
+    return back == naive
+
+
 def wall_to_instant(
     year: int,
     month: int,
@@ -77,21 +84,11 @@ def wall_to_instant(
     """Convert wall time to UTC instant; gap yields nonexistent."""
     naive = datetime(year, month, day, hour, minute, second, microsecond)
 
-  # Try fold=0 and fold=1 for ambiguous times
     candidates: list[tuple[datetime, int]] = []
     for fold in (0, 1):
         try:
             aware = naive.replace(tzinfo=tz, fold=fold)
-            # Round-trip check
-            back = aware.astimezone(tz)
-            if (
-                back.year == year
-                and back.month == month
-                and back.day == day
-                and back.hour == hour
-                and back.minute == minute
-                and back.second == second
-            ):
+            if _strict_wall_roundtrip(naive, aware):
                 candidates.append((aware.astimezone(timezone.utc), fold))
         except Exception:
             continue
@@ -113,7 +110,17 @@ def wall_to_instant(
             fold=fold,
         )
 
-    # Two candidates — ambiguous
+    off0 = candidates[0][0].astimezone(tz).utcoffset()
+    off1 = candidates[1][0].astimezone(tz).utcoffset()
+    if off0 == off1:
+        inst, fold = candidates[0]
+        return LocalizeResult(
+            instant=inst,
+            kind=DstKind.STANDARD,
+            ambiguous=False,
+            fold=fold,
+        )
+
     c0, c1 = candidates[0][0], candidates[1][0]
     if ambiguous == "both":
         return LocalizeResult(
@@ -133,6 +140,40 @@ def wall_to_instant(
         ambiguous=True,
         fold=fold,
     )
+
+
+def localize_naive_wall(
+    naive: datetime,
+    tz: ZoneInfo,
+    ambiguous: AmbiguousPolicy = "earlier",
+    *,
+    reject_gap: bool = False,
+) -> LocalizeResult:
+    """Localize a naive ISO wall time in tz; optional loud gap rejection."""
+    loc = wall_to_instant(
+        naive.year,
+        naive.month,
+        naive.day,
+        naive.hour,
+        naive.minute,
+        naive.second,
+        tz,
+        ambiguous=ambiguous,
+        microsecond=naive.microsecond,
+    )
+    if reject_gap and loc.kind == DstKind.GAP:
+        raise ProofCronError(
+            code="E_DST",
+            kind="dst",
+            message=(
+                f"local wall time {naive.isoformat()} does not exist in "
+                f"{getattr(tz, 'key', tz)!r} (DST gap)"
+            ),
+            location="iso wall time",
+            hint="use an existing local time or an explicit UTC offset",
+            exit_code=EXIT_DATAERR,
+        )
+    return loc
 
 
 def instant_to_wall(instant: datetime, tz: ZoneInfo) -> datetime:
@@ -164,8 +205,15 @@ def parse_limit_duration(s: str) -> timedelta:
         )
 
     max_years = 8
+    if n < 1:
+        raise ProofCronError(
+            code="E_LIMIT",
+            kind="limit",
+            message=f"limit must be positive, got {s!r}",
+            exit_code=EXIT_DATAERR,
+        )
     if unit == "y":
-        if n < 1 or n > max_years:
+        if n > max_years:
             raise ProofCronError(
                 code="E_LIMIT",
                 kind="limit",
@@ -176,7 +224,7 @@ def parse_limit_duration(s: str) -> timedelta:
         return timedelta(days=365 * n)
     if unit == "d":
         max_days = 365 * max_years
-        if n < 1 or n > max_days:
+        if n > max_days:
             raise ProofCronError(
                 code="E_LIMIT",
                 kind="limit",

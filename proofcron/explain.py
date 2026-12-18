@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from proofcron.fields import match_day, match_time_fields, weekday_cron
+from proofcron.fields import field_rule_map, match_day, match_time_fields, weekday_cron
 from proofcron.parse import ParsedCron
 from proofcron.schedule import _match_wall, match_instant
 from proofcron.tzutil import wall_to_instant
@@ -13,41 +13,51 @@ from proofcron.tzutil import wall_to_instant
 
 def explain_at(
     cron: ParsedCron,
-    at: datetime,
+    at: datetime | None,
     tz: ZoneInfo,
     ambiguous: str = "earlier",
     why_not_earlier_minutes: int = 0,
+    *,
+    wall_naive: datetime | None = None,
 ) -> dict:
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=timezone.utc)
+    rmap = field_rule_map(cron)
 
-    wall = at.astimezone(tz).replace(tzinfo=None)
+    if wall_naive is not None:
+        wall = wall_naive
+        loc = wall_to_instant(
+            wall.year,
+            wall.month,
+            wall.day,
+            wall.hour,
+            wall.minute,
+            wall.second,
+            tz,
+            ambiguous=ambiguous,
+        )
+        if loc.instant is not None:
+            instant_utc = loc.instant.astimezone(timezone.utc).isoformat()
+        else:
+            instant_utc = ""
+    else:
+        if at is None:
+            raise ValueError("at or wall_naive required")
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        wall = at.astimezone(tz).replace(tzinfo=None)
+        loc = wall_to_instant(
+            wall.year,
+            wall.month,
+            wall.day,
+            wall.hour,
+            wall.minute,
+            wall.second,
+            tz,
+            ambiguous=ambiguous,
+        )
+        instant_utc = at.astimezone(timezone.utc).isoformat()
+
     tm = match_time_fields(cron, wall)
     day_detail = match_day(cron, wall)
-    loc = wall_to_instant(
-        wall.year,
-        wall.month,
-        wall.day,
-        wall.hour,
-        wall.minute,
-        wall.second,
-        tz,
-        ambiguous=ambiguous,
-    )
-
-    rules = cron.field_rules
-    if cron.has_seconds:
-        names = ("second", "minute", "hour", "dom", "month", "dow")
-        rmap = dict(zip(names, rules))
-    else:
-        rmap = {
-            "second": "0",
-            "minute": rules[0],
-            "hour": rules[1],
-            "dom": rules[2],
-            "month": rules[3],
-            "dow": rules[4],
-        }
 
     fields = []
     fields.append(
@@ -93,7 +103,7 @@ def explain_at(
             {
                 "field": "dst",
                 "requirement": "existent local time",
-                "actual": "gap",
+                "actual": "nonexistent_local_time",
                 "matched": False,
                 "note": "nonexistent_local_time",
             }
@@ -104,13 +114,14 @@ def explain_at(
         "fields": fields,
         "tz": str(tz.key) if hasattr(tz, "key") else str(tz),
         "wall": wall.isoformat(),
-        "instant_utc": at.astimezone(timezone.utc).isoformat(),
+        "instant_utc": instant_utc,
         "day_or_note": day_note,
     }
 
-    if why_not_earlier_minutes > 0 and matched:
+    if why_not_earlier_minutes > 0 and matched and loc.instant is not None:
+        anchor = loc.instant if wall_naive is not None else at
         wne = _why_not_earlier(
-            cron, at, tz, ambiguous, why_not_earlier_minutes
+            cron, anchor, tz, ambiguous, why_not_earlier_minutes
         )
         result["why_not_earlier"] = wne
 
@@ -182,14 +193,20 @@ def format_explain_text(data: dict) -> str:
     lines = [
         f"match: {data['matched']}",
         f"wall ({data['tz']}): {data['wall']}",
-        f"instant_utc: {data['instant_utc']}",
     ]
+    if data.get("instant_utc"):
+        lines.append(f"instant_utc: {data['instant_utc']}")
+    elif any(f.get("field") == "dst" for f in data["fields"]):
+        lines.append("instant_utc: (none — wall time does not exist)")
     if data.get("day_or_note"):
         lines.append(data["day_or_note"])
     for f in data["fields"]:
         mark = "OK" if f["matched"] else "FAIL"
+        extra = ""
+        if f.get("note") == "nonexistent_local_time":
+            extra = " — local wall time does not exist (DST gap)"
         lines.append(
-            f"  {f['field']}: actual={f['actual']} rule={f['requirement']} [{mark}]"
+            f"  {f['field']}: actual={f['actual']} rule={f['requirement']} [{mark}]{extra}"
         )
     wne = data.get("why_not_earlier")
     if wne:

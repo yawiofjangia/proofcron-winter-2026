@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
+from typing import Optional
 
 from proofcron.errors import ProofCronError, EXIT_DATAERR
 
@@ -24,11 +25,16 @@ _ISO_RE = re.compile(
 
 @dataclass(frozen=True)
 class ParsedISO:
-    dt: datetime  # aware UTC or fixed offset instant
+    dt: datetime  # aware instant (offset in string) or placeholder UTC for naive wall
+    naive_wall: Optional[datetime] = None  # set when ISO has no zone suffix
 
     @property
     def instant_utc(self) -> datetime:
         return self.dt.astimezone(timezone.utc)
+
+    @property
+    def is_naive_wall(self) -> bool:
+        return self.naive_wall is not None
 
 
 def parse_iso(text: str, default_tz=None) -> ParsedISO:
@@ -126,8 +132,9 @@ def parse_iso(text: str, default_tz=None) -> ParsedISO:
         return ParsedISO(aware)
 
     if default_tz is not None:
-        wall = naive.replace(tzinfo=default_tz)
-        return ParsedISO(wall.astimezone(timezone.utc))
+        # Wall intent preserved; callers localize via tzutil (gap/fold aware).
+        placeholder = naive.replace(tzinfo=timezone.utc)
+        return ParsedISO(placeholder, naive_wall=naive)
 
     raise ProofCronError(
         code="E_ISO",
