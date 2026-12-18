@@ -1,0 +1,145 @@
+"""Strict ISO 8601 subset parsing with position-aware errors."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
+
+from proofcron.errors import ProofCronError, EXIT_DATAERR
+
+_ISO_RE = re.compile(
+    r"^"
+    r"(?P<date>"
+    r"(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})"
+    r")"
+    r"(?:[T ](?P<time>"
+    r"(?P<h>\d{2}):(?P<mi>\d{2})"
+    r"(?::(?P<s>\d{2})(?:\.(?P<frac>\d+))?)?"
+    r"))?"
+    r"(?P<offset>Z|[+-]\d{2}:\d{2})?"
+    r"$"
+)
+
+
+@dataclass(frozen=True)
+class ParsedISO:
+    dt: datetime  # aware UTC or fixed offset instant
+
+    @property
+    def instant_utc(self) -> datetime:
+        return self.dt.astimezone(timezone.utc)
+
+
+def parse_iso(text: str, default_tz=None) -> ParsedISO:
+    """Parse ISO 8601; naive wall times use default_tz when provided."""
+    from zoneinfo import ZoneInfo
+
+    text = text.strip()
+    if not text:
+        raise ProofCronError(
+            code="E_ISO",
+            kind="iso",
+            message="empty ISO datetime string",
+            location="iso position 0",
+            exit_code=EXIT_DATAERR,
+        )
+
+    m = _ISO_RE.match(text)
+    if not m:
+        pos = _first_bad_pos(text)
+        raise ProofCronError(
+            code="E_ISO",
+            kind="iso",
+            message=f"invalid ISO 8601 datetime: {text!r}",
+            location=f"iso position {pos}",
+            exit_code=EXIT_DATAERR,
+        )
+
+    y = int(m.group("y"))
+    mo = int(m.group("m"))
+    d = int(m.group("d"))
+
+    if mo < 1 or mo > 12:
+        raise ProofCronError(
+            code="E_ISO",
+            kind="iso",
+            message=f"month out of range: {mo}",
+            location="iso position 5",
+            expected="01-12",
+            actual=str(mo),
+            exit_code=EXIT_DATAERR,
+        )
+
+    if d < 1 or d > 31:
+        raise ProofCronError(
+            code="E_ISO",
+            kind="iso",
+            message=f"day out of range: {d}",
+            location="iso position 8",
+            exit_code=EXIT_DATAERR,
+        )
+
+    try:
+        base_date = date(y, mo, d)
+    except ValueError as e:
+        raise ProofCronError(
+            code="E_ISO",
+            kind="iso",
+            message=str(e),
+            location="iso position 0",
+            exit_code=EXIT_DATAERR,
+        ) from e
+
+    if m.group("time"):
+        h = int(m.group("h"))
+        mi = int(m.group("mi"))
+        s = int(m.group("s") or 0)
+        frac = m.group("frac")
+        micro = 0
+        if frac:
+            micro = int(frac.ljust(6, "0")[:6])
+        if h > 23 or mi > 59 or s > 59:
+            raise ProofCronError(
+                code="E_ISO",
+                kind="iso",
+                message="time component out of range",
+                location="iso position 11",
+                exit_code=EXIT_DATAERR,
+            )
+        tm = time(h, mi, s, micro)
+    else:
+        tm = time(0, 0, 0)
+
+    naive = datetime.combine(base_date, tm)
+
+    off = m.group("offset")
+    if off == "Z" or off:
+        if off == "Z":
+            aware = naive.replace(tzinfo=timezone.utc)
+        else:
+            sign = 1 if off[0] == "+" else -1
+            oh, om = int(off[1:3]), int(off[4:6])
+            delta = timedelta(hours=sign * oh, minutes=sign * om)
+            tzinfo = timezone(delta)
+            aware = naive.replace(tzinfo=tzinfo)
+        return ParsedISO(aware)
+
+    if default_tz is not None:
+        wall = naive.replace(tzinfo=default_tz)
+        return ParsedISO(wall.astimezone(timezone.utc))
+
+    raise ProofCronError(
+        code="E_ISO",
+        kind="iso",
+        message="datetime without offset requires --tz",
+        hint="use Z or +00:00, or pass --tz ZONE",
+        exit_code=EXIT_DATAERR,
+    )
+
+
+def _first_bad_pos(text: str) -> int:
+    for i, c in enumerate(text):
+        if c not in "0123456789-T:Z+. ":
+            return i
+    return min(len(text), 10)
