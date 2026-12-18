@@ -7,18 +7,20 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 
+from proofcron.digits import parse_ascii_int, require_ascii_digits
 from proofcron.errors import ProofCronError, EXIT_DATAERR
 
+# ASCII digits only (\d would accept Unicode decimal digits).
 _ISO_RE = re.compile(
     r"^"
     r"(?P<date>"
-    r"(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})"
+    r"(?P<y>[0-9]{4})-(?P<m>[0-9]{2})-(?P<d>[0-9]{2})"
     r")"
     r"(?:[T ](?P<time>"
-    r"(?P<h>\d{2}):(?P<mi>\d{2})"
-    r"(?::(?P<s>\d{2})(?:\.(?P<frac>\d+))?)?"
+    r"(?P<h>[0-9]{2}):(?P<mi>[0-9]{2})"
+    r"(?::(?P<s>[0-9]{2})(?:\.(?P<frac>[0-9]+))?)?"
     r"))?"
-    r"(?P<offset>Z|[+-]\d{2}:\d{2})?"
+    r"(?P<offset>Z|[+-][0-9]{2}:[0-9]{2})?"
     r"$"
 )
 
@@ -62,9 +64,9 @@ def parse_iso(text: str, default_tz=None) -> ParsedISO:
             exit_code=EXIT_DATAERR,
         )
 
-    y = int(m.group("y"))
-    mo = int(m.group("m"))
-    d = int(m.group("d"))
+    y = parse_ascii_int(m.group("y"), code="E_ISO", kind="iso")
+    mo = parse_ascii_int(m.group("m"), code="E_ISO", kind="iso")
+    d = parse_ascii_int(m.group("d"), code="E_ISO", kind="iso")
 
     if mo < 1 or mo > 12:
         raise ProofCronError(
@@ -98,12 +100,13 @@ def parse_iso(text: str, default_tz=None) -> ParsedISO:
         ) from e
 
     if m.group("time"):
-        h = int(m.group("h"))
-        mi = int(m.group("mi"))
-        s = int(m.group("s") or 0)
+        h = parse_ascii_int(m.group("h"), code="E_ISO", kind="iso")
+        mi = parse_ascii_int(m.group("mi"), code="E_ISO", kind="iso")
+        s = parse_ascii_int(m.group("s") or "0", code="E_ISO", kind="iso")
         frac = m.group("frac")
         micro = 0
         if frac:
+            require_ascii_digits(frac, code="E_ISO", kind="iso")
             micro = int(frac.ljust(6, "0")[:6])
         if h > 23 or mi > 59 or s > 59:
             raise ProofCronError(
@@ -124,8 +127,10 @@ def parse_iso(text: str, default_tz=None) -> ParsedISO:
         if off == "Z":
             aware = naive.replace(tzinfo=timezone.utc)
         else:
+            _validate_fixed_offset(off)
             sign = 1 if off[0] == "+" else -1
-            oh, om = int(off[1:3]), int(off[4:6])
+            oh = parse_ascii_int(off[1:3], code="E_ISO", kind="iso", location="iso offset hours")
+            om = parse_ascii_int(off[4:6], code="E_ISO", kind="iso", location="iso offset minutes")
             delta = timedelta(hours=sign * oh, minutes=sign * om)
             tzinfo = timezone(delta)
             aware = naive.replace(tzinfo=tzinfo)
@@ -143,6 +148,41 @@ def parse_iso(text: str, default_tz=None) -> ParsedISO:
         hint="use Z or +00:00, or pass --tz ZONE",
         exit_code=EXIT_DATAERR,
     )
+
+
+def _validate_fixed_offset(off: str) -> None:
+    """Reject offsets outside 00:00..23:59 and total magnitude >= 24h."""
+    oh = parse_ascii_int(off[1:3], code="E_ISO", kind="iso", location=f"iso position 17")
+    om = parse_ascii_int(off[4:6], code="E_ISO", kind="iso", location=f"iso position 20")
+    if oh > 23:
+        raise ProofCronError(
+            code="E_ISO",
+            kind="iso",
+            message=f"offset hours out of range: {oh}",
+            location="iso position 17",
+            expected="00-23",
+            actual=str(oh),
+            exit_code=EXIT_DATAERR,
+        )
+    if om > 59:
+        raise ProofCronError(
+            code="E_ISO",
+            kind="iso",
+            message=f"offset minutes out of range: {om}",
+            location="iso position 20",
+            expected="00-59",
+            actual=str(om),
+            exit_code=EXIT_DATAERR,
+        )
+    total_min = oh * 60 + om
+    if total_min >= 24 * 60:
+        raise ProofCronError(
+            code="E_ISO",
+            kind="iso",
+            message=f"offset magnitude must be less than 24 hours, got {off[1:]}",
+            location="iso position 17",
+            exit_code=EXIT_DATAERR,
+        )
 
 
 def _first_bad_pos(text: str) -> int:

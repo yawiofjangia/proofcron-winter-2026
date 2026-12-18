@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from proofcron.bounds import guard_wall_year, safe_add_timedelta
 from proofcron.errors import ProofCronError, EXIT_NO_MATCH
 from proofcron.fields import match_day, valid_calendar_day
 from proofcron.parse import ParsedCron, parse_expression
@@ -47,8 +48,7 @@ def next_fire(
     if anchor.tzinfo is None:
         anchor = anchor.replace(tzinfo=timezone.utc)
 
-    end_instant = anchor + limit
-    cursor = anchor
+    end_instant = safe_add_timedelta(anchor, limit)
 
     found = 0
     iterations = 0
@@ -58,23 +58,33 @@ def next_fire(
     y, mo, d = wall_start.year, wall_start.month, wall_start.day
     h, mi, s = wall_start.hour, wall_start.minute, wall_start.second
   # Bump by 1 second minimum
-    s += 1
-    if s >= 60:
-        s = 0
-        mi += 1
-        if mi >= 60:
-            mi = 0
-            h += 1
-            if h >= 24:
-                h = 0
-                d += 1
-                maxd = calendar.monthrange(y, mo)[1]
-                if d > maxd:
-                    d = 1
-                    mo += 1
-                    if mo > 12:
-                        mo = 1
-                        y += 1
+    try:
+        s += 1
+        if s >= 60:
+            s = 0
+            mi += 1
+            if mi >= 60:
+                mi = 0
+                h += 1
+                if h >= 24:
+                    h = 0
+                    d += 1
+                    maxd = calendar.monthrange(y, mo)[1]
+                    if d > maxd:
+                        d = 1
+                        mo += 1
+                        if mo > 12:
+                            mo = 1
+                            y += 1
+        guard_wall_year(y)
+    except (OverflowError, ProofCronError):
+        raise ProofCronError(
+            code="E_LIMIT",
+            kind="no_match",
+            message="no matching fire time within representable datetime range",
+            hint="anchor is near datetime limits; narrow --limit or adjust anchor",
+            exit_code=EXIT_NO_MATCH,
+        )
 
     while iterations < MAX_ITERATIONS:
         iterations += 1
@@ -90,7 +100,15 @@ def next_fire(
             y, mo, d, h, mi, s = _next_day(y, mo, d, 0, 0, 0)
             continue
 
-        loc = wall_to_instant(y, mo, d, h, mi, s, tz, ambiguous=ambiguous)
+        try:
+            guard_wall_year(y)
+            loc = wall_to_instant(y, mo, d, h, mi, s, tz, ambiguous=ambiguous)
+        except (OverflowError, ValueError):
+            break
+        except ProofCronError as e:
+            if e.code == "E_LIMIT":
+                break
+            raise
         if loc.instant is None:
             # DST gap: skip until UTC round-trip localizes (whole hour jump).
             y, mo, d, h, mi, s = _skip_gap_hour(y, mo, d, h, mi, s, cron)
@@ -221,6 +239,7 @@ def _next_day(y: int, mo: int, d: int, h: int, mi: int, s: int):
         if mo > 12:
             mo = 1
             y += 1
+    guard_wall_year(y)
     return y, mo, d, h, mi, s
 
 

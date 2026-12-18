@@ -12,6 +12,7 @@ from proofcron import __version__
 from proofcron.errors import (
     EXIT_CONFLICT,
     EXIT_DATAERR,
+    EXIT_INTERNAL,
     EXIT_NO_MATCH,
     EXIT_OK,
     EXIT_USAGE,
@@ -31,6 +32,7 @@ from proofcron.tzutil import (
     localize_naive_wall,
     parse_limit_duration,
 )
+from proofcron.verify import load_proof_document, verify_proof_object
 
 MAX_NTH = 10_000
 
@@ -41,6 +43,17 @@ def main(argv: list[str] | None = None) -> None:
     except ProofCronError as e:
         write_error_stderr(e)
         raise SystemExit(e.exit_code)
+    except SystemExit:
+        raise
+    except Exception as e:
+        err = ProofCronError(
+            code="E_INTERNAL",
+            kind="internal",
+            message=str(e) or type(e).__name__,
+            exit_code=EXIT_INTERNAL,
+        )
+        write_error_stderr(err)
+        raise SystemExit(EXIT_INTERNAL)
 
 
 def _main_inner(argv: list[str] | None = None) -> None:
@@ -63,7 +76,7 @@ def _main_inner(argv: list[str] | None = None) -> None:
             kind="conflict",
             message=f"invalid PROOFCRON_DST_AMBIGUOUS / --dst-ambiguous: {amb!r}",
             expected="earlier, later, or both",
-            exit_code=EXIT_DATAERR,
+            exit_code=EXIT_CONFLICT,
         )
 
     if args.command == "validate":
@@ -81,6 +94,8 @@ def _main_inner(argv: list[str] | None = None) -> None:
         _cmd_explain(args, tz, tz_name, amb, fmt_json)
     elif args.command == "match":
         _cmd_match(args, tz, amb, fmt_json)
+    elif args.command == "verify-proof":
+        _cmd_verify_proof(args, fmt_json)
 
 
 def _add_global_flags(p: argparse.ArgumentParser, *, suppress_defaults: bool = False) -> None:
@@ -140,6 +155,16 @@ def _build_parser() -> argparse.ArgumentParser:
     m.add_argument("expr")
     m.add_argument("--at", required=True, dest="at_iso")
 
+    vp = sub.add_parser(
+        "verify-proof",
+        help="independently verify a next --proof JSON object",
+        parents=[common],
+    )
+    vp.add_argument(
+        "path",
+        help="proof JSON file path, or - for stdin (pipe from next --format json --proof)",
+    )
+
     return p
 
 
@@ -196,7 +221,7 @@ def _cmd_next(args, tz, tz_name: str, amb: str, fmt_json: bool, quiet: bool) -> 
         }
         if args.proof:
             payload["proof"] = build_proof(
-                cron, instant, tz, anchor, ambiguous=amb
+                cron, instant, tz, anchor, ambiguous=amb, nth=args.nth
             )
         sys.stdout.write(json.dumps(payload, separators=(",", ":")) + "\n")
     else:
@@ -205,7 +230,7 @@ def _cmd_next(args, tz, tz_name: str, amb: str, fmt_json: bool, quiet: bool) -> 
             f"{instant.astimezone(timezone.utc).isoformat()})"
         )
         if args.proof and not quiet:
-            proof = build_proof(cron, instant, tz, anchor, ambiguous=amb)
+            proof = build_proof(cron, instant, tz, anchor, ambiguous=amb, nth=args.nth)
             line += f" [proof: dom_dow_or={proof['match']['dom_dow_or']}]"
         if len(line) > 8192 and not quiet:
             sys.stderr.write(
@@ -254,6 +279,20 @@ def _cmd_explain(args, tz, tz_name: str, amb: str, fmt_json: bool) -> None:
         sys.stdout.write(json.dumps(data, separators=(",", ":")) + "\n")
     else:
         sys.stdout.write(format_explain_text(data) + "\n")
+
+
+def _cmd_verify_proof(args, fmt_json: bool) -> None:
+    if args.path == "-":
+        raw = sys.stdin.read()
+    else:
+        with open(args.path, encoding="utf-8") as f:
+            raw = f.read()
+    proof = load_proof_document(raw)
+    verify_proof_object(proof)
+    if fmt_json:
+        sys.stdout.write(json.dumps({"status": "ok"}, separators=(",", ":")) + "\n")
+    else:
+        sys.stdout.write("OK\n")
 
 
 def _cmd_match(args, tz, amb: str, fmt_json: bool) -> None:

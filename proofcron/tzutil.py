@@ -8,6 +8,7 @@ from enum import Enum
 from typing import Literal, Optional, Union
 from zoneinfo import ZoneInfo
 
+from proofcron.digits import parse_ascii_int
 from proofcron.errors import ProofCronError, EXIT_DATAERR
 
 AmbiguousPolicy = Literal["earlier", "later", "both"]
@@ -194,8 +195,8 @@ def parse_limit_duration(s: str) -> timedelta:
         )
     unit = s[-1]
     try:
-        n = int(s[:-1])
-    except ValueError:
+        n = parse_ascii_int(s[:-1], code="E_LIMIT", kind="limit")
+    except ProofCronError:
         raise ProofCronError(
             code="E_LIMIT",
             kind="limit",

@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import FrozenSet, Optional, Tuple
 
+from proofcron.digits import parse_ascii_int
 from proofcron.errors import ProofCronError, EXIT_DATAERR
 
 MAX_EXPR_LEN = 512
@@ -279,8 +280,13 @@ def _expand_part(
                     location=f"field {field_idx} '{full_token}'",
                     exit_code=EXIT_DATAERR,
                 )
-            a = _parse_atom(ab[0], field_name, lo, hi, field_idx, full_token)
-            b = _parse_atom(ab[1], field_name, lo, hi, field_idx, full_token)
+            dow_ep = field_name == "dow"
+            a = _parse_atom(
+                ab[0], field_name, lo, hi, field_idx, full_token, dow_endpoint=dow_ep
+            )
+            b = _parse_atom(
+                ab[1], field_name, lo, hi, field_idx, full_token, dow_endpoint=dow_ep
+            )
             if a > b:
                 raise ProofCronError(
                     code="E_RANGE",
@@ -289,9 +295,14 @@ def _expand_part(
                     location=f"field {field_idx} '{full_token}'",
                     expected="start <= end",
                     actual=f"{a}>{b}",
+                    hint=(
+                        "wrapping dow ranges like FRI-SUN are rejected"
+                        if field_name == "dow"
+                        else ""
+                    ),
                     exit_code=EXIT_DATAERR,
                 )
-            return list(range(a, b + 1))
+            return _expand_inclusive_range(a, b, field_name)
         return [_parse_atom(part, field_name, lo, hi, field_idx, full_token)]
 
     step = 1
@@ -308,15 +319,12 @@ def _expand_part(
             )
         base, step_s = part.split("/", 1)
         try:
-            step = int(step_s)
-        except ValueError:
-            raise ProofCronError(
-                code="E_PARSE",
-                kind="parse",
-                message=f"invalid step {step_s!r}",
+            step = parse_ascii_int(
+                step_s,
                 location=f"field {field_idx} '{full_token}'",
-                exit_code=EXIT_DATAERR,
             )
+        except ProofCronError:
+            raise
         if step < 1:
             raise ProofCronError(
                 code="E_RANGE",
@@ -340,8 +348,13 @@ def _expand_part(
                 location=f"field {field_idx} '{full_token}'",
                 exit_code=EXIT_DATAERR,
             )
-        a = _parse_atom(ab[0], field_name, lo, hi, field_idx, full_token)
-        b = _parse_atom(ab[1], field_name, lo, hi, field_idx, full_token)
+        dow_ep = field_name == "dow"
+        a = _parse_atom(
+            ab[0], field_name, lo, hi, field_idx, full_token, dow_endpoint=dow_ep
+        )
+        b = _parse_atom(
+            ab[1], field_name, lo, hi, field_idx, full_token, dow_endpoint=dow_ep
+        )
         if a > b:
             raise ProofCronError(
                 code="E_RANGE",
@@ -350,7 +363,7 @@ def _expand_part(
                 location=f"field {field_idx} '{full_token}'",
                 expected="start <= end",
                 actual=f"{a}>{b}",
-                hint="wrapping ranges like FRI-SUN are rejected",
+                hint="wrapping dow ranges like FRI-SUN are rejected",
                 exit_code=EXIT_DATAERR,
             )
     else:
@@ -377,8 +390,25 @@ def _expand_part(
     return vals
 
 
+def _expand_inclusive_range(a: int, b: int, field_name: str) -> list[int]:
+    vals = []
+    for v in range(a, b + 1):
+        if field_name == "dow" and v == 7:
+            vals.append(0)
+        else:
+            vals.append(v)
+    return vals
+
+
 def _parse_atom(
-    s: str, field_name: str, lo: int, hi: int, field_idx: int, full_token: str
+    s: str,
+    field_name: str,
+    lo: int,
+    hi: int,
+    field_idx: int,
+    full_token: str,
+    *,
+    dow_endpoint: bool = False,
 ) -> int:
     s_up = s.upper()
     if field_name == "month" and s_up in MONTH_NAMES:
@@ -387,19 +417,35 @@ def _parse_atom(
         return DOW_NAMES[s_up]
 
     try:
-        v = int(s)
-    except ValueError:
-        pos = 0
-        raise ProofCronError(
-            code="E_PARSE",
-            kind="parse",
-            message=f"invalid token {s!r}",
-            location=f"field {field_idx} '{full_token}' char {pos}",
-            exit_code=EXIT_DATAERR,
+        v = parse_ascii_int(
+            s, location=f"field {field_idx} '{full_token}'"
         )
+    except ProofCronError as e:
+        if e.code == "E_PARSE" and "non-ASCII" not in e.message:
+            raise ProofCronError(
+                code="E_PARSE",
+                kind="parse",
+                message=f"invalid token {s!r}",
+                location=f"field {field_idx} '{full_token}'",
+                exit_code=EXIT_DATAERR,
+            ) from e
+        raise
 
-    if field_name == "dow" and v == 7:
-        v = 0
+    if field_name == "dow":
+        if dow_endpoint:
+            if v < 0 or v > 7:
+                raise ProofCronError(
+                    code="E_RANGE",
+                    kind="parse",
+                    message=f"value {v} out of range for dow",
+                    location=f"field {field_idx} '{full_token}'",
+                    expected="0-7",
+                    actual=str(v),
+                    exit_code=EXIT_DATAERR,
+                )
+            return v
+        if v == 7:
+            v = 0
     if v < lo or v > hi:
         raise ProofCronError(
             code="E_RANGE",

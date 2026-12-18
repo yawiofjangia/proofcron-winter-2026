@@ -144,7 +144,8 @@ class TestHostilePass2(unittest.TestCase):
     def test_env_invalid_dst_ambiguous(self):
         env = {**os.environ, "PROOFCRON_DST_AMBIGUOUS": "nope"}
         r = cli("match", "* * * * *", "--at", "2026-01-01T00:00:00Z", env=env)
-        self.assertEqual(r.returncode, 64)
+        self.assertEqual(r.returncode, 66)
+        self.assertIn("E_CONFLICT", r.stderr)
         self.assertIn("invalid", r.stderr.lower())
 
     def test_json_error_stdout_empty(self):

@@ -56,6 +56,8 @@ def build_proof(
     tz: ZoneInfo,
     anchor_utc: datetime,
     ambiguous: str = "earlier",
+    *,
+    nth: int = 1,
 ) -> dict:
     if instant.tzinfo is None:
         instant = instant.replace(tzinfo=timezone.utc)
@@ -77,9 +79,11 @@ def build_proof(
         "expr_normalized": cron.normalized,
         "tz": getattr(tz, "key", "UTC"),
         "anchor_utc": anchor_utc.astimezone(timezone.utc).isoformat(),
+        "instant_utc": instant.astimezone(timezone.utc).isoformat(),
+        "nth": nth,
+        "dst_ambiguous": ambiguous,
         "match": build_match_witness(cron, wall, ambiguous=ambiguous, tz=tz),
         "dst": dst,
-        "instant_utc": instant.astimezone(timezone.utc).isoformat(),
     }
 
 

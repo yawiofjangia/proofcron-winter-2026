@@ -12,13 +12,14 @@ EXIT_USAGE = 2
 EXIT_DATAERR = 64
 EXIT_NO_MATCH = 65
 EXIT_CONFLICT = 66
+EXIT_INTERNAL = 70
 
 
 @dataclass
 class ProofCronError(Exception):
     """Structured error for CLI and library use."""
 
-    code: str  # E_PARSE, E_RANGE, E_TZ, E_ISO, E_LIMIT, E_DST, E_USAGE, E_CONFLICT
+    code: str  # E_PARSE, E_RANGE, E_TZ, E_ISO, E_LIMIT, E_DST, E_USAGE, E_CONFLICT, E_INTERNAL
     kind: str
     message: str
     location: str = ""

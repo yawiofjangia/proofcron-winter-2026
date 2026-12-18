@@ -21,9 +21,11 @@ class TestExplainProof(unittest.TestCase):
             "expr_normalized",
             "tz",
             "anchor_utc",
+            "instant_utc",
+            "nth",
+            "dst_ambiguous",
             "match",
             "dst",
-            "instant_utc",
         ):
             self.assertIn(key, proof)
         m = proof["match"]
